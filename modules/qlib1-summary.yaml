@@ -1,0 +1,10 @@
+id: qlib1-summary
+name: "Qlib1 概览"
+version: "1.0.0"
+type: iframe
+category: trading
+icon: "📈"
+endpoint: http://localhost:8520/
+refresh: 5m
+permissions: [network:localhost]
+defaultSize: { w: 8, h: 6 }

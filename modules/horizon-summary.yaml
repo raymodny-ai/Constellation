@@ -1,0 +1,10 @@
+id: horizon-summary
+name: "Horizon 今日摘要"
+version: "1.0.0"
+type: data-widget
+category: news
+icon: "🛰️"
+endpoint: http://localhost:8522/api/v1/summaries/today
+refresh: 5m
+permissions: [network:localhost]
+defaultSize: { w: 4, h: 4 }

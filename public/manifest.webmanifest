@@ -1,0 +1,52 @@
+{
+  "name": "Constellation",
+  "short_name": "Constellation",
+  "description": "LAN-side aggregator for projects, scripts and secrets.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0a0c10",
+  "theme_color": "#0a0c10",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "categories": ["developer", "productivity", "utilities"],
+  "shortcuts": [
+    {
+      "name": "Action 控制台",
+      "short_name": "Actions",
+      "description": "查看所有可触发的脚本及其历史",
+      "url": "/#/actions",
+      "icons": [
+        { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }
+      ]
+    },
+    {
+      "name": "密钥管理",
+      "short_name": "Secrets",
+      "description": "统一查看 / 测试 / 轮换所有 .env.secrets 中的 Key",
+      "url": "/#/settings/secrets",
+      "icons": [
+        { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }
+      ]
+    }
+  ]
+}

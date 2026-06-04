@@ -1,0 +1,15 @@
+id: demo-sleep
+name: "示例 · 睡眠 3s"
+version: "1.0.0"
+type: action-widget
+category: system
+icon: "💤"
+action:
+  command: ["bash", "-c", "for i in 1 2 3; do echo \"step $i...\"; sleep 1; done; echo done"]
+  working_dir: "/tmp"
+  timeout: 30
+  env_required: []
+  confirm: true
+  audit_level: full
+  show_recent_runs: 5
+defaultSize: { w: 4, h: 4 }

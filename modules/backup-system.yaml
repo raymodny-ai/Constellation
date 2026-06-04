@@ -1,0 +1,15 @@
+id: backup-system
+name: "立即备份系统"
+version: "1.0.0"
+type: action-widget
+category: system
+icon: "💾"
+action:
+  command: ["bash", "/vol1/@apphome/trim.openclaw/data/workspace/backup_system.sh"]
+  working_dir: "/vol1/@apphome/trim.openclaw/data/workspace"
+  timeout: 1800
+  env_required: []
+  confirm: true
+  audit_level: exit_only
+  show_recent_runs: 5
+defaultSize: { w: 4, h: 5 }

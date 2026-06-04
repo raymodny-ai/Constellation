@@ -1,0 +1,220 @@
+/* Constellation global stylesheet
+ * ----------------------------------------------------------------
+ * Design language: terminal-meets-observability.  We use a deep
+ * neutral canvas with one accent (electric cyan), thin borders,
+ * monospace numerals, and a clear four-step typographic scale.
+ *
+ * All visual tokens live here as HSL CSS variables; tailwind.config.ts
+ * exposes them as semantic classes.  Never write `text-white` /
+ * `bg-black` / `bg-blue-500` directly in components.
+ */
+
+@import 'xterm/css/xterm.css';
+@import 'react-grid-layout/css/styles.css';
+@import 'react-resizable/css/styles.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    /* Light theme — explicitly tuned, *not* the shadcn default. */
+    --background: 220 20% 98%;
+    --foreground: 222 47% 11%;
+
+    --card: 0 0% 100%;
+    --card-foreground: 222 47% 11%;
+
+    --popover: 0 0% 100%;
+    --popover-foreground: 222 47% 11%;
+
+    --primary: 192 95% 38%;
+    --primary-foreground: 0 0% 100%;
+    --primary-glow: 188 92% 55%;
+
+    --secondary: 220 14% 96%;
+    --secondary-foreground: 222 47% 11%;
+
+    --muted: 220 14% 96%;
+    --muted-foreground: 220 9% 46%;
+
+    --accent: 220 14% 96%;
+    --accent-foreground: 222 47% 11%;
+
+    --destructive: 0 84% 60%;
+    --destructive-foreground: 0 0% 100%;
+
+    --border: 220 13% 91%;
+    --input: 220 13% 91%;
+    --ring: 192 95% 38%;
+
+    --success: 152 76% 36%;
+    --warning: 38 92% 50%;
+    --info: 199 89% 48%;
+
+    --radius: 0.5rem;
+
+    --shadow-elegant: 0 6px 24px -8px hsl(192 95% 38% / 0.18);
+    --shadow-glow: 0 0 0 1px hsl(192 95% 38% / 0.3), 0 8px 32px -8px hsl(192 95% 38% / 0.3);
+  }
+
+  /* Dark theme — primary canvas.  Every page should be designed here
+   * first and only then re-checked under the light variant. */
+  .dark {
+    --background: 222 25% 6%;
+    --foreground: 210 20% 92%;
+
+    --card: 222 24% 9%;
+    --card-foreground: 210 20% 92%;
+
+    --popover: 222 24% 9%;
+    --popover-foreground: 210 20% 92%;
+
+    --primary: 188 92% 55%;
+    --primary-foreground: 222 47% 11%;
+    --primary-glow: 188 92% 65%;
+
+    --secondary: 222 20% 14%;
+    --secondary-foreground: 210 20% 92%;
+
+    --muted: 222 20% 14%;
+    --muted-foreground: 220 12% 60%;
+
+    --accent: 222 20% 14%;
+    --accent-foreground: 210 20% 92%;
+
+    --destructive: 0 72% 51%;
+    --destructive-foreground: 210 20% 98%;
+
+    --border: 222 18% 18%;
+    --input: 222 18% 18%;
+    --ring: 188 92% 55%;
+
+    --success: 152 70% 45%;
+    --warning: 38 95% 55%;
+    --info: 199 90% 60%;
+
+    --shadow-elegant: 0 6px 24px -8px hsl(188 92% 55% / 0.25);
+    --shadow-glow: 0 0 0 1px hsl(188 92% 55% / 0.4), 0 8px 32px -8px hsl(188 92% 55% / 0.3);
+  }
+
+  * {
+    @apply border-border;
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+    /* Avoid Safari rubber-band white flash. */
+    background-attachment: fixed;
+  }
+  /* Mobile safe-area helpers, per PRD §6.2. */
+  .pt-safe {
+    padding-top: env(safe-area-inset-top, 0);
+  }
+  .pb-safe {
+    padding-bottom: env(safe-area-inset-bottom, 0);
+  }
+  .pl-safe {
+    padding-left: env(safe-area-inset-left, 0);
+  }
+  .pr-safe {
+    padding-right: env(safe-area-inset-right, 0);
+  }
+  /* Use small-viewport units on mobile (iOS Safari address bar collapse). */
+  .h-screen-sv {
+    height: 100svh;
+  }
+  .min-h-screen-sv {
+    min-height: 100svh;
+  }
+}
+
+@layer components {
+  .grid-stack {
+    @apply relative;
+  }
+  .text-mono {
+    font-family: theme('fontFamily.mono');
+    font-variant-numeric: tabular-nums;
+  }
+  /* Subtle scanline-style top border used on cards and modals. */
+  .card-edge {
+    background-image: linear-gradient(
+      180deg,
+      hsl(var(--border) / 0.6) 0%,
+      transparent 1px
+    );
+    background-repeat: no-repeat;
+    background-size: 100% 1px;
+  }
+  .terminal-bg {
+    background:
+      radial-gradient(ellipse 80% 50% at 50% -20%, hsl(var(--primary) / 0.08), transparent),
+      linear-gradient(180deg, hsl(var(--background)) 0%, hsl(var(--background)) 100%);
+  }
+  .focus-ring {
+    @apply outline-none ring-offset-background focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2;
+  }
+}
+
+@layer utilities {
+  .text-balance {
+    text-wrap: balance;
+  }
+  /* Forcing monospace numeric columns without dragging the whole
+   * family. */
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+  /* react-grid-layout cosmetic overrides. */
+  .react-grid-item {
+    transition: all 200ms ease;
+    transition-property: left, top, width, height;
+  }
+  .react-grid-item.cssTransforms {
+    transition-property: transform, width, height;
+  }
+  .react-grid-item.resizing {
+    opacity: 0.85;
+    z-index: 3;
+    will-change: width, height;
+  }
+  .react-grid-item.react-draggable-dragging {
+    transition: none;
+    z-index: 3;
+    will-change: transform;
+  }
+  .react-grid-item > .react-resizable-handle {
+    z-index: 2;
+  }
+  .react-grid-placeholder {
+    background: hsl(var(--primary) / 0.16);
+    border: 1px dashed hsl(var(--primary) / 0.5);
+    border-radius: var(--radius);
+    opacity: 1;
+    transition-duration: 100ms;
+    z-index: 2;
+  }
+  .react-grid-item > .react-resizable-handle::after {
+    border-right-color: hsl(var(--muted-foreground) / 0.5);
+    border-bottom-color: hsl(var(--muted-foreground) / 0.5);
+  }
+  /* xterm.js: keep a tight footprint inside WidgetFrame. */
+  .xterm,
+  .xterm-viewport {
+    background: transparent !important;
+  }
+  .xterm-viewport::-webkit-scrollbar {
+    width: 6px;
+  }
+  .xterm-viewport::-webkit-scrollbar-thumb {
+    background: hsl(var(--border));
+    border-radius: 3px;
+  }
+}

@@ -1,0 +1,16 @@
+id: cro-now
+name: "立即生成 CRO 风险快报"
+version: "1.0.0"
+type: action-widget
+category: risk
+icon: "🚨"
+action:
+  command: ["python3", "/vol1/@apphome/trim.openclaw/data/workspace/cro_risk_report.py"]
+  working_dir: "/vol1/@apphome/trim.openclaw/data/workspace"
+  timeout: 600
+  env_required:
+    - DEEPSEEK_API_KEY
+  confirm: true
+  audit_level: full
+  show_recent_runs: 5
+defaultSize: { w: 4, h: 5 }

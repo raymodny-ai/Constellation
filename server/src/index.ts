@@ -1,0 +1,156 @@
+/**
+ * Constellation — application bootstrap.
+ *
+ * Wires together Hono, the static dist/ hosting, and the long-lived
+ * Action state machine.  Kept intentionally small; everything else lives
+ * in dedicated modules.
+ */
+import { Hono } from 'hono'
+import { serve } from '@hono/node-server'
+import { serveStatic } from '@hono/node-server/serve-static'
+import { readFile, mkdir, stat } from 'node:fs/promises'
+import { existsSync, watch } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { authMiddleware, ensureToken } from './auth.js'
+import { registerModuleRoutes, loadManifests } from './modules.js'
+import { registerActionRoutes, startActionSupervisor } from './actions.js'
+import { registerSecretRoutes } from './secrets.js'
+import { registerAuditRoutes } from './audit.js'
+import { registerHealthRoute } from './health.js'
+import { logger } from './logger.js'
+
+const __filename = fileURLToPath(import.meta.url)
+const __dirname = path.dirname(__filename)
+
+const PORT = Number(process.env.CONSTELLATION_PORT ?? 8521)
+const DATA_DIR = process.env.CONSTELLATION_DATA_DIR ?? path.resolve(process.cwd(), 'data')
+const SECRETS_FILE = process.env.SECRETS_FILE ?? path.resolve(process.cwd(), '.env.secrets')
+const MODULES_DIR = process.env.MODULES_DIR ?? path.resolve(process.cwd(), 'modules')
+const DIST_DIR = path.resolve(__dirname, '../dist')
+
+await mkdir(DATA_DIR, { recursive: true })
+await mkdir(path.join(DATA_DIR, 'audit'), { recursive: true })
+await mkdir(path.join(DATA_DIR, 'module-cache'), { recursive: true })
+
+const token = await ensureToken(DATA_DIR)
+logger.banner(token, {
+  port: PORT,
+  dataDir: DATA_DIR,
+  secretsFile: SECRETS_FILE,
+  modulesDir: MODULES_DIR,
+})
+
+const app = new Hono()
+
+// F2 (P1) — CORS with Local Network Access opt-in.
+//
+// The PWA is served from a different origin (e.g. Capacitor, Tauri,
+// or a separately-hosted LAN-only deployment).  The
+// `Access-Control-Allow-Private-Network: true` response header is
+// the *server-side* half of the LNA dance — without it Chromium 138+
+// blocks the preflight on private addresses (RFC/WICG/local-network-access).
+//
+// Origins are taken from `CORS_ORIGINS` (comma-separated) or default
+// to the Vite dev server.  `Authorization` must be allowed so the
+// Bearer-token auth survives CORS.
+const CORS_ORIGINS = (process.env.CORS_ORIGINS ?? 'http://localhost:5173,http://127.0.0.1:5173')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean)
+
+app.use('*', async (c, next) => {
+  const origin = c.req.header('origin') ?? ''
+  if (origin && CORS_ORIGINS.includes(origin)) {
+    c.res.headers.set('access-control-allow-origin', origin)
+    c.res.headers.set('vary', 'Origin')
+    c.res.headers.set('access-control-allow-credentials', 'true')
+    // LNA — the whole point of F2.  Required when the *requester* is
+    // on a public address and the *target* is RFC1918.
+    c.res.headers.set('access-control-allow-private-network', 'true')
+    const reqHeaders = c.req.header('access-control-request-headers')
+    c.res.headers.set(
+      'access-control-allow-headers',
+      reqHeaders ?? 'authorization, content-type, accept',
+    )
+    const reqMethod = c.req.header('access-control-request-method')
+    c.res.headers.set(
+      'access-control-allow-methods',
+      reqMethod ?? 'GET, POST, PUT, DELETE, OPTIONS',
+    )
+    c.res.headers.set('access-control-max-age', '600')
+  }
+  if (c.req.method === 'OPTIONS') {
+    return c.body(null, 204)
+  }
+  await next()
+})
+
+app.use('*', async (c, next) => {
+  // Slim request log; never log tokens.
+  const start = Date.now()
+  await next()
+  const ms = Date.now() - start
+  logger.info(`${c.req.method} ${c.req.path} → ${c.res.status} (${ms}ms)`)
+})
+
+// Public routes — must NOT require auth.
+app.get('/api/v1/health', ...(await registerHealthRoute({ modulesDir: MODULES_DIR })))
+app.post('/api/v1/auth/setup', ...(await import('./auth.js').then((m) => m.authSetupHandler(DATA_DIR))))
+
+// Authenticated routes
+const api = new Hono()
+api.use('*', authMiddleware(token))
+registerModuleRoutes(api)
+registerActionRoutes(api)
+registerSecretRoutes(api, { dataDir: DATA_DIR, secretsFile: SECRETS_FILE })
+registerAuditRoutes(api, { dataDir: DATA_DIR })
+app.route('/api/v1', api)
+
+// Static (built Vite output) + SPA fallback.
+if (existsSync(DIST_DIR)) {
+  app.use('/*', serveStatic({ root: path.relative(process.cwd(), DIST_DIR) }))
+  app.get('*', async (c) => {
+    const indexPath = path.join(DIST_DIR, 'index.html')
+    if (existsSync(indexPath)) {
+      const body = await readFile(indexPath)
+      return c.html(body.toString())
+    }
+    return c.text('Constellation backend up; build the frontend with `pnpm build` to serve the UI.', 200)
+  })
+} else {
+  app.get('/', (c) =>
+    c.text('Constellation backend up. Run `pnpm dev:web` in another terminal for the UI.', 200),
+  )
+}
+
+// Initial manifest scan + watch.
+await loadManifests(MODULES_DIR).catch((err) => logger.error('manifest load failed', err))
+if (existsSync(MODULES_DIR)) {
+  watch(MODULES_DIR, { recursive: false }, async () => {
+    logger.info('modules/ changed, reloading manifests')
+    await loadManifests(MODULES_DIR).catch((err) => logger.error('manifest reload failed', err))
+  })
+}
+
+startActionSupervisor()
+
+const server = serve({ port: PORT, fetch: app.fetch }, (info) => {
+  logger.info(`Constellation listening on http://localhost:${info.port}`)
+})
+
+async function shutdown(sig: string) {
+  logger.info(`received ${sig}, draining…`)
+  server.close()
+  process.exit(0)
+}
+process.on('SIGINT', () => void shutdown('SIGINT'))
+process.on('SIGTERM', () => void shutdown('SIGTERM'))
+
+// Fail loud if secrets file disappeared — that breaks the whole trust model.
+stat(SECRETS_FILE).catch(() => {
+  logger.warn(
+    `secrets file not found at ${SECRETS_FILE} — Secrets panel will report all keys as 'missing'.`,
+  )
+})

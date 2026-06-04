@@ -1,0 +1,25 @@
+services:
+  constellation:
+    build: .
+    image: constellation:latest
+    container_name: constellation
+    restart: unless-stopped
+    ports:
+      - "8521:8521"
+    volumes:
+      - ./modules:/app/modules:ro
+      - ./data:/app/data
+      # Mount the *real* secrets file from the workspace, read-only.
+      # Replace this path with the actual location of .env.secrets.
+      - /vol1/@apphome/trim.openclaw/data/workspace/.env.secrets:/app/.env.secrets:ro
+    environment:
+      - NODE_ENV=production
+      - CONSTELLATION_PORT=8521
+      - CONSTELLATION_DATA_DIR=/app/data
+      - SECRETS_FILE=/app/.env.secrets
+      - MODULES_DIR=/app/modules
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8521/api/v1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

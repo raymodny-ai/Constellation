@@ -1,0 +1,10 @@
+id: cftc-movers
+name: "CFTC 持仓极值"
+version: "1.0.0"
+type: data-widget
+category: trading
+icon: "🏛️"
+endpoint: http://localhost:8520/api/v1/cot/top-movers
+refresh: 5m
+permissions: [network:localhost]
+defaultSize: { w: 4, h: 4 }

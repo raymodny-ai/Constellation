@@ -1,0 +1,12 @@
+id: system-clock
+name: "系统时钟"
+version: "1.0.0"
+type: data-widget
+category: system
+icon: "🕐"
+endpoint: http://localhost:8521/api/v1/health
+refresh: 1s
+permissions: [network:localhost]
+defaultSize: { w: 2, h: 2 }
+config:
+  renderer: kv

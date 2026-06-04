@@ -1,0 +1,10 @@
+id: qlib1-quotes
+name: "Qlib1 自选股快讯"
+version: "1.0.0"
+type: data-widget
+category: trading
+icon: "💹"
+endpoint: http://localhost:8520/api/v1/quote/watchlist
+refresh: 30s
+permissions: [network:localhost]
+defaultSize: { w: 4, h: 4 }

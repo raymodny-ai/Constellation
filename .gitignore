@@ -1,0 +1,54 @@
+# dependencies
+node_modules
+.pnp
+.pnp.js
+
+# build output
+dist
+dist-ssr
+dist-server
+*.local
+
+# editor
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# tests
+coverage
+
+# logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# runtime data (NEVER commit tokens / secrets / audit)
+data/
+.env
+.env.local
+.env.*.local
+.env.secrets
+.env.secrets.bak-*
+.constellation-token
+*.bak
+*.bak-*
+
+# pwa generated
+public/sw.js
+public/workbox-*.js
+dev-dist
+
+# Windows reserved-name artifact (created by accidental redirection)
+/nul
+nul
+
+# typescript build info
+*.tsbuildinfo

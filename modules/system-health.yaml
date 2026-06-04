@@ -1,0 +1,10 @@
+id: system-health
+name: "系统健康"
+version: "1.0.0"
+type: data-widget
+category: system
+icon: "🩺"
+endpoint: http://localhost:9999/api/v1/health
+refresh: 5s
+permissions: [network:localhost]
+defaultSize: { w: 3, h: 3 }

@@ -1,0 +1,10 @@
+id: cro-today
+name: "CRO 风险头条"
+version: "1.0.0"
+type: data-widget
+category: risk
+icon: "🚨"
+endpoint: http://localhost:8520/api/v1/cro/today
+refresh: 60s
+permissions: [network:localhost]
+defaultSize: { w: 4, h: 3 }
