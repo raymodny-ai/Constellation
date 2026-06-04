@@ -672,9 +672,21 @@ grep "req_xxxxxxxx" data/logs/constellation.$(date +%F).log
 
 ## 12. 路线图与未做事项
 
-> v1.0.0 范围**已完成**。以下条目在 v1.1+ 之前**故意不做**，避免 scope creep。
+> v1.0.1 范围**已完成**（round-4 audit 收尾）。v1.0.0 的 16 项 + v1.0.1 的 9 项详见 `CHANGELOG.md`。以下条目在 v1.1+ 之前**故意不做**，避免 scope creep。
 
-### 12.1 v1.0.0 已交付（参照 `CHANGELOG.md`）
+### 12.1 v1.0.1 已交付（round-4 审计收尾）
+
+- **S1** HTTP 安全响应头（CSP / X-Frame-Options / Permissions-Policy / COOP / CORP / Referrer-Policy）
+- **S3** 三档速率限制（public 60/min、authed 600/min、sensitive 10/min）
+- **S4** `/metrics` 加 Bearer 鉴权
+- **S6** Manifest 拒绝 `__proto__` / `constructor` / `prototype`（schema + 加载器双重防线）
+- **A5** 优雅关闭编排器（15s hard-kill + 有序拆解 + 子进程 SIGTERM/SIGKILL）
+- **D1** `hono` / `js-yaml` / `zod` 锁版本 + GitHub Actions CI（Node 20/22 × typecheck/lint/test/build/audit）+ Dockerfile 加 audit 输出
+- **Q4** Bearer-token 用 `crypto.timingSafeEqual` 做常数时间比较
+- **A4** `/docs` 换 Scalar（自带 try-it / 搜索 / 暗色），并修 5 处 spec 漂移
+- **P4** iframe 移动端卡：复制链接 + 桌面端提示 + 主机名预览
+
+### 12.2 v1.0.0 已交付（参照 `CHANGELOG.md`）
 
 - **H1** 结构化 JSON 日志 + per-request `request_id` 关联 + token 脱敏
 - **H2** Manifest 热加载 + per-id LAST_GOOD 回滚 + 失败徽章
@@ -727,7 +739,7 @@ grep "req_xxxxxxxx" data/logs/constellation.$(date +%F).log
 - **仓库**：`https://github.com/raymodny-ai/Constellation`
 - **需求文档**：`Constellation_PRD.md`（项目内）
 - **可研分析报告**：`Constellation Web UI 开发需求文档 (PRD) 深度可行性分析与架构优化报告.md`（项目内）
-- **本版本日志**：`CHANGELOG.md#1.0.0`
+- **本版本日志**：`CHANGELOG.md#1.0.1`（round-4 收尾） / `CHANGELOG.md#1.0.0`（round-3 闭环）
 - **API 文档**：`http://<host>:8521/api/v1/docs`（HTML）/ `http://<host>:8521/api/v1/openapi.json`（JSON）
 
 ---

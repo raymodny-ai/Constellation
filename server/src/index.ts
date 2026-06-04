@@ -27,6 +27,7 @@ import { registerSecretRoutes } from './secrets.js'
 import { registerAuditRoutes } from './audit.js'
 import { registerHealthRoute, startHealthProbe, stopHealthProbe } from './health.js'
 import { renderMetrics } from './metrics.js'
+import { registerOpenApiRoute } from './openapi.js'
 import { logger, withRequestContext, configureLogFile } from './logger.js'
 import { securityHeaders } from './security-headers.js'
 import { limiter } from './rate-limit.js'
@@ -175,6 +176,11 @@ app.post('/api/v1/_self/restart', (c) => {
   setTimeout(() => process.exit(0), 100)
   return c.json({ ok: true, message: 'restarting' })
 })
+
+// A4 — OpenAPI 3.0 spec + Scalar docs UI.  Public, no auth: the spec
+// itself is not sensitive, and operators want to curl the JSON /
+// open the HTML docs without pasting a Bearer token first.
+registerOpenApiRoute(app)
 
 // Authenticated routes
 // S3 — the authed sub-app gets a 600/min/token bucket (per token

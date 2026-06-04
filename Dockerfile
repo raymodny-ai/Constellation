@@ -18,6 +18,11 @@ COPY server ./server
 COPY modules ./modules
 COPY --from=frontend /app/dist ./dist
 RUN npm install --no-save typescript@5.7.2 tsx@4.19.2
+# D1 — surface production-dep advisories during image build.  The
+# authoritative gate is the GitHub Actions workflow (`.github/workflows/
+# ci.yml`) which fails the build on high/critical; here we just print
+# the audit output to the build log for visibility, then continue.
+RUN npm audit --audit-level=high --omit=dev || true
 ENV NODE_ENV=production
 ENV CONSTELLATION_PORT=8521
 EXPOSE 8521

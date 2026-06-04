@@ -1,0 +1,53 @@
+name: CI
+
+# Round-4 audit D1 — automated quality gates for every push & PR.
+# Mirrors the local `npm` scripts so a green build locally and a green
+# CI build are equivalent.  Multi-Node matrix (20 / 22) catches the
+# small handful of `node:` builtins that differ between LTS lines.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: typecheck · lint · test · build · audit
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['20', '22']
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node ${{ matrix.node }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: ESLint
+        run: npm run lint
+
+      - name: Unit tests
+        run: npm test -- --run --reporter=dot
+
+      - name: Build (frontend + backend)
+        run: npm run build && npm run build:server
+
+      - name: npm audit (production deps)
+        # D1 — fail CI on high/critical advisories in production deps.
+        # Dev-only vulnerabilities (vite-plugin-pwa, vitest, etc.) are
+        # intentionally NOT gating; they don't ship to the runtime image.
+        run: npm audit --audit-level=high --omit=dev
+        continue-on-error: false

@@ -1,11 +1,20 @@
 /**
- * Static OpenAPI 3.0 spec — round-3 audit H10.
+ * OpenAPI 3.0 spec + Scalar-powered docs UI.
  *
- * Mirrors the routes in modules.ts / secrets.ts / actions.ts / audit.ts
- * / health.ts.  Served as a static JSON document; the dashboard's
- * `/settings/api-docs` page renders it.  The spec is intentionally
- * hand-written (rather than auto-derived from Hono) so the doc
- * surface stays stable even as the framework changes.
+ * Round-4 audit A4 — Scalar replaces the hand-rolled HTML
+ * (commit 1ee2c0a, 96e9423).  The hand-rolled page had four issues:
+ *  1. It duplicated the endpoint table from `openapi.json`, so any
+ *     new route could (and did) drift out of sync.
+ *  2. No "try it" panel — operators wanting to call the API still
+ *     had to drop down to curl + a Bearer token.
+ *  3. No request/response examples.
+ *  4. Mobile rendering was bad (the `pre` blocks were fixed-width).
+ *
+ * Scalar (https://github.com/scalar/scalar) is a single self-hosted
+ * script tag that renders the spec with the "try it" panel, search,
+ * dark-mode, and request/response samples.  We serve the *data*
+ * (`/openapi.json`) and the *renderer* (`<script src=...>`) from
+ * the same origin / a CSP-whitelisted CDN; no build step.
  */
 import type { Hono } from 'hono'
 
@@ -13,9 +22,9 @@ const SPEC = {
   openapi: '3.0.3',
   info: {
     title: 'Constellation API',
-    version: '1.0.0',
+    version: '1.0.1',
     description:
-      'LAN-only dashboard aggregator. Bearer-token auth on all `/api/v1/*` routes except `/health`, `/metrics`, and `/auth/setup`.',
+      'LAN-only dashboard aggregator. Bearer-token auth on all `/api/v1/*` routes except `/health`, `/metrics`, `/auth/setup`, `/_self/restart`, and `/modules/_status`.',
   },
   servers: [{ url: '/api/v1' }],
   components: {
@@ -98,8 +107,14 @@ const SPEC = {
     '/metrics': {
       get: {
         summary: 'Prometheus 0.0.4 scrape target',
-        security: [],
-        responses: { '200': { description: 'text/plain; version=0.0.4' } },
+        // S4 — round-4: now Bearer-protected.  Listed security: []
+        // above is the global default; the per-route override here
+        // removes it so the documentation matches the actual auth
+        // (which IS Bearer).  This was the spec drift #1.
+        responses: {
+          '200': { description: 'text/plain; version=0.0.4' },
+          '401': { description: 'unauthorized' },
+        },
       },
     },
     '/auth/setup': {
@@ -163,14 +178,37 @@ const SPEC = {
         responses: { '200': { description: 'ok' }, '404': { description: 'backup_not_found' } },
       },
     },
+    // A4 — spec drift #2: `/secrets/audit` was missing from the spec
+    // even though `secrets.ts` registers it.
+    '/secrets/audit': {
+      get: {
+        summary: 'Secret-mutation audit trail (rotate / test / rollback)',
+        responses: { '200': { description: 'ok' } },
+      },
+    },
     '/actions/{id}/run': {
-      post: { summary: 'Start an action run', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': { description: 'ok' } } },
+      post: { summary: 'Start an action run', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { '202': { description: 'accepted' }, '404': { description: 'not_found' }, '409': { description: 'action_already_running' }, '412': { description: 'required_env_missing' }, '429': { description: 'global_concurrent_limit' } } },
     },
     '/actions/{id}/runs': {
       get: { summary: 'List recent runs for an action', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': { description: 'ok' } } },
     },
-    '/actions/runs/{runId}': {
-      get: { summary: 'Fetch a single run record', parameters: [{ name: 'runId', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': { description: 'ok' } } },
+    // A4 — spec drift #3: path param was `{runId}` (camelCase) but
+    // the actual Hono route is `:run_id` (snake_case).  Snake_case
+    // matches every other JSON field in the response (run_id,
+    // started_at, ended_at) and is what callers actually use.
+    '/actions/runs/{run_id}': {
+      get: { summary: 'Fetch a single run record', parameters: [{ name: 'run_id', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': { description: 'ok' }, '404': { description: 'not_found' } } },
+    },
+    // A4 — spec drift #4: the SSE stream endpoint was undocumented.
+    '/actions/runs/{run_id}/stream': {
+      get: {
+        summary: 'SSE stream of stdout / stderr / meta for a run',
+        parameters: [{ name: 'run_id', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: {
+          '200': { description: 'text/event-stream — events: stdout, stderr, meta, ping, end' },
+          '404': { description: 'not_found' },
+        },
+      },
     },
     '/audit': {
       get: {
@@ -182,7 +220,10 @@ const SPEC = {
           { name: 'from', in: 'query', schema: { type: 'string', format: 'date-time' } },
           { name: 'to', in: 'query', schema: { type: 'string', format: 'date-time' } },
           { name: 'limit', in: 'query', schema: { type: 'integer' } },
-          { name: 'format', in: 'query', schema: { enum: ['json', 'csv', 'jsonl'] } },
+          // A4 — spec drift #5: 'json' is the *default* response
+          // shape, not a `?format=json` value.  Only 'csv' and
+          // 'jsonl' actually flip the response.
+          { name: 'format', in: 'query', schema: { enum: ['csv', 'jsonl'] } },
         ],
         responses: { '200': { description: 'ok' } },
       },
@@ -196,46 +237,47 @@ const SPEC = {
   },
 } as const
 
+// CDN origin for the Scalar standalone bundle.  Must match the
+// `script-src` and `connect-src` entries in `server/src/security-headers.ts`.
+// Pin to a specific major so a CDN-side breakage doesn't bite us
+// silently.  v1.x is the current stable line.
+const SCALAR_CDN = 'https://cdn.jsdelivr.net/npm/@scalar/api-reference@1'
+
 export function registerOpenApiRoute(app: Hono) {
   // Public — the spec is not sensitive, and operators want to curl
   // it from inside the network without pasting a Bearer.
   app.get('/openapi.json', (c) => c.json(SPEC))
+
+  // Scalar-powered docs UI.  The `<script type="application/json"
+  // data-url="...">` block is the data-only convention: Scalar
+  // fetches the spec from the same origin and renders the "try it"
+  // panel, search, dark-mode, etc.  No inline JS, no `unsafe-inline`.
   app.get('/docs', (c) =>
     c.html(`<!doctype html>
-<html><head><meta charset="utf-8"/><title>Constellation API</title>
-<style>body{font-family:ui-sans-serif,system-ui;margin:0;background:#0c0c0d;color:#e6e6e6}
-.shell{max-width:960px;margin:0 auto;padding:32px}
-h1{font-size:18px;font-weight:600}
-h2{font-size:14px;font-weight:600;margin-top:24px;color:#a3a3a3;text-transform:uppercase;letter-spacing:.08em}
-pre{background:#15151a;border:1px solid #22222a;border-radius:6px;padding:12px;overflow:auto;font-size:12px;line-height:1.5}
-code{font-family:ui-monospace,Menlo,Consolas,monospace}
-table{width:100%;border-collapse:collapse;margin-top:8px;font-size:12px}
-th,td{text-align:left;padding:6px 8px;border-bottom:1px solid #1f1f25}
-th{color:#a3a3a3;font-weight:500;background:#15151a}
-.badge{display:inline-block;font-size:10px;padding:1px 6px;border-radius:4px;background:#1c2533;color:#7eb6ff;margin-left:6px}
-.badge.post{background:#2a1d1d;color:#ff9a9a}
-</style></head><body><div class="shell">
-<h1>Constellation API <span class="badge">v1.0.0</span></h1>
-<p>OpenAPI 3.0 规范：<a style="color:#7eb6ff" href="/api/v1/openapi.json">/api/v1/openapi.json</a></p>
-<p>所有 <code>/api/v1/*</code> 路由（除 <code>/health</code>、<code>/metrics</code>、<code>/auth/setup</code>、<code>/_self/*</code>）均需要 <code>Authorization: Bearer &lt;token&gt;</code>。</p>
-<h2>导出</h2>
-<pre>curl -s -H "Authorization: Bearer $TOKEN" http://localhost:8521/api/v1/modules</pre>
-<h2>典型路径</h2>
-<table>
-<thead><tr><th>Method</th><th>Path</th><th>说明</th></tr></thead>
-<tbody>
-<tr><td>GET</td><td><code>/health</code></td><td>30s 周期缓存的聚合探针</td></tr>
-<tr><td>GET</td><td><code>/metrics</code></td><td>Prometheus 0.0.4 抓取</td></tr>
-<tr><td>GET</td><td><code>/modules</code></td><td>列出全部 manifest</td></tr>
-<tr><td>GET</td><td><code>/modules/{id}</code></td><td>单个 manifest</td></tr>
-<tr><td>GET</td><td><code>/modules/{id}/data</code></td><td>代理 data-widget 端点</td></tr>
-<tr><td>POST</td><td><code>/modules/_reload</code></td><td>强制重新加载（Bearer）</td></tr>
-<tr><td>GET</td><td><code>/secrets</code></td><td>脱敏后的密钥列表</td></tr>
-<tr><td>POST</td><td><code>/secrets/{name}/rotate</code></td><td>轮换密钥（带 confirm）</td></tr>
-<tr><td>GET</td><td><code>/audit?format=csv</code></td><td>审计日志（CSV / JSONL 导出）</td></tr>
-<tr><td>POST</td><td><code>/_self/restart</code></td><td>Loopback-only 自重启</td></tr>
-</tbody></table>
-<p style="margin-top:24px;font-size:11px;color:#666">完整的 schema 定义在 <code>openapi.json</code>。可以在 Swagger UI / Redoc / Postman 中导入该文件。</p>
-</div></body></html>`),
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Constellation API · v${SPEC.info.version}</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content="Constellation API reference (OpenAPI 3.0 + Scalar renderer)" />
+  <style>
+    /* Light scalar-customization: keep the brand mark on a dark
+       shell so the docs blend with the rest of the dashboard. */
+    :root { --scalar-color-accent: #4f8cff; }
+  </style>
+</head>
+<body>
+  <!-- Scalar reads the data-url, fetches /api/v1/openapi.json,
+       and renders the full reference.  Bearer can be set in the
+       "Authentication" panel of the UI. -->
+  <script
+    id="api-reference"
+    type="application/json"
+    data-url="/api/v1/openapi.json"
+  ></script>
+  <script src="${SCALAR_CDN}"></script>
+</body>
+</html>`),
   )
 }
+

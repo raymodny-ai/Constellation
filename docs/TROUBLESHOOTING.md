@@ -162,3 +162,45 @@ The structured log line carries `request_id`, so a UI error
 ```bash
 grep "req_xxxxxxxx" data/logs/constellation.$(date +%F).log
 ```
+
+## Prometheus 抓取
+
+**症状：** Prometheus 报 `server returned HTTP status 401` 或
+`expected HTTP 200 OK` 在拉取 `constellation` job 的时候。
+
+**原因：** 从 1.0.1 起，`/api/v1/metrics` 改为 Bearer 保护（round-4
+audit `S4`）。原先依赖 LAN-only 作为信任边界的设计被收紧，所有
+内部计数器不再向网络上的每个设备开放。
+
+**修复：** 把 Bearer 加到 `prometheus.yml`：
+
+```yaml
+scrape_configs:
+  - job_name: constellation
+    metrics_path: /api/v1/metrics
+    scheme: http  # LAN-only; HTTPS 留待 v1.1+
+    static_configs:
+      - targets: ['<host>:8521']
+    bearer_token: <paste-constellation-token>
+    # 或者从文件读，避免 token 出现在 git 中：
+    # bearer_token_file: /etc/prometheus/constellation.token
+```
+
+**取 token 的方法：**
+
+1. **从日志：** 第一次启动时服务会把 token 打印到
+   `data/logs/constellation.YYYY-MM-DD.log`，形如
+   `generated new API token at ...` 那一行下方会有
+   `banner: http://localhost:8521/?token=...`。从 query string 取即可。
+2. **从 setup 端点（首次）：** 如果是全新部署，可先
+   `curl -X POST http://<host>:8521/api/v1/auth/setup` 拿到 JSON
+   响应里的 `token` 字段。
+3. **轮换后：** 走 UI 的「Settings → Secrets / Token」面板，或者
+   `POST /api/v1/auth/setup` 携带旧的 `current` 字段进行旋转。旋转
+   后旧 token 立即失效，记得同步更新 Prometheus 配置 / 重启。
+
+**安全注意：** 把 `bearer_token_file` 放在 `/etc/prometheus/` 下、
+`chmod 600`、只让 prometheus 进程可读，不要把它写进 git。token
+等价于 LAN 上的 root 权限（可触发 action、可轮换 secret），泄露
+等于把整台机器交给对方。
+
