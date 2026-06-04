@@ -84,6 +84,69 @@ export const ManifestSchema = z
       })
     }
   })
+  // Round-4 audit S6 — refuse any field named `__proto__` / `constructor`
+  // / `prototype` at any depth.  YAML parses these as plain string keys,
+  // but they have special meaning in JS; an attacker who can drop a
+  // crafted yaml into `modules/` could otherwise pollute `Object.prototype`
+  // and taint every later parse.  We run BEFORE the `config: z.record(z.any())`
+  // accepts the payload, so the rejected manifest never lands in the
+  // loader's hot path.
+  .superRefine((m, ctx) => {
+    walkForProtoKeys(m, '', ctx)
+  })
+
+/**
+ * Recursively walk `obj` and emit a Zod issue for every property key
+ * that matches a prototype-pollution blacklist.  `path` is the dotted
+ * path from the root, used only for the issue label.
+ *
+ * Exported so the loader (`server/src/modules.ts`) can run the same
+ * pre-flight check *before* `ManifestSchema.parse` — belt and suspenders
+ * against a Zod `.passthrough()` slipping through in the future.
+ */
+const PROTO_BLACKLIST = new Set(['__proto__', 'constructor', 'prototype'])
+
+export function walkForProtoKeys(
+  obj: unknown,
+  path: string,
+  ctx?: z.RefinementCtx,
+): string[] {
+  const found: string[] = []
+  if (obj === null || typeof obj !== 'object') return found
+  if (Array.isArray(obj)) {
+    for (let i = 0; i < obj.length; i++) {
+      const childPath = `${path}[${i}]`
+      const child = walkForProtoKeys(obj[i], childPath, ctx)
+      found.push(...child)
+    }
+    return found
+  }
+  for (const key of Object.keys(obj as Record<string, unknown>)) {
+    if (PROTO_BLACKLIST.has(key)) {
+      const label = path ? `${path}.${key}` : key
+      found.push(label)
+      if (ctx) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['manifest', ...label.split('.')],
+          message: `forbidden key "${key}" (prototype-pollution guard)`,
+        })
+      }
+    }
+    // Recurse into the value, but skip the actual `__proto__` accessor
+    // so we don't traverse into `Object.prototype` itself.
+    if (!PROTO_BLACKLIST.has(key)) {
+      const childPath = path ? `${path}.${key}` : key
+      const child = walkForProtoKeys(
+        (obj as Record<string, unknown>)[key],
+        childPath,
+        ctx,
+      )
+      found.push(...child)
+    }
+  }
+  return found
+}
 
 export type ModuleManifest = z.infer<typeof ManifestSchema>
 export type ActionConfigT = z.infer<typeof ActionConfig>

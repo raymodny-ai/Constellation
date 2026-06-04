@@ -16,10 +16,16 @@ import { fileURLToPath } from 'node:url'
 
 import { authMiddleware, ensureToken } from './auth.js'
 import { registerModuleRoutes, loadManifests } from './modules.js'
-import { registerActionRoutes, startActionSupervisor } from './actions.js'
+import {
+  registerActionRoutes,
+  startActionSupervisor,
+  stopActionSupervisor,
+  closeAllStreams,
+  killAllChildren,
+} from './actions.js'
 import { registerSecretRoutes } from './secrets.js'
 import { registerAuditRoutes } from './audit.js'
-import { registerHealthRoute, startHealthProbe } from './health.js'
+import { registerHealthRoute, startHealthProbe, stopHealthProbe } from './health.js'
 import { renderMetrics } from './metrics.js'
 import { logger, withRequestContext, configureLogFile } from './logger.js'
 import { securityHeaders } from './security-headers.js'
@@ -203,33 +209,95 @@ if (existsSync(DIST_DIR)) {
 
 // Initial manifest scan + watch.
 await loadManifests(MODULES_DIR).catch((err) => logger.error('manifest load failed', err))
+// A5 — capture the watcher handle so the shutdown orchestrator can
+// detach the recursive fs.handle and stop the EBADF-from-editor
+// reload loop mid-drain.
+let modulesWatcher: ReturnType<typeof watch> | undefined
 if (existsSync(MODULES_DIR)) {
   // Recursive so adding a new subdir (e.g. modules/legacy/) also
   // fires a reload.  We swallow the EBADF / EPERM that some editors
   // trigger with their atomic-save dance — the next legitimate
   // change will re-load.
-  watch(
+  modulesWatcher = watch(
     MODULES_DIR,
     { recursive: true },
     debounce(() => {
       logger.info('modules/ changed, reloading manifests')
       loadManifests(MODULES_DIR).catch((err) => logger.error('manifest reload failed', err))
     }, 250),
-  ).on('error', (err) => logger.warn(`modules watch error: ${err.message}`))
+  )
+  modulesWatcher.on('error', (err) => logger.warn(`modules watch error: ${err.message}`))
 }
 
 startActionSupervisor()
 // H5 — 30s periodic health probe (caches results for /api/v1/health).
-startHealthProbe()
+// A5 — capture the stop fn so the shutdown orchestrator can detach it.
+const stopHealth = startHealthProbe()
 
 const server = serve({ port: PORT, fetch: app.fetch }, (info) => {
   logger.info(`Constellation listening on http://localhost:${info.port}`)
 })
 
+/**
+ * A5 — graceful shutdown orchestrator.
+ *
+ * Order matters here:
+ *  1. Flip idempotency guard so a second SIGTERM doesn't re-enter.
+ *  2. Install a 15s hard-kill fallback (`unref()`'d so it doesn't
+ *     itself prevent process exit) — protects against hung children
+ *     blocking forever.
+ *  3. Detach the long-lived loops (health probe, action supervisor,
+ *     manifest watcher) so they don't fire a new event mid-drain.
+ *  4. `closeAllStreams()` marks every live run aborted, pushes a
+ *     final `event: meta` SSE marker to subscribers, and clears
+ *     them so the EventSource closes cleanly.
+ *  5. `server.close()` drains in-flight HTTP requests (10s budget).
+ *  6. `killAllChildren(3_000)` SIGTERMs every tracked child process,
+ *     waits 3s, then SIGKILLs the still-alive ones via the existing
+ *     `killTree()` helper.
+ *  7. `process.exit(0)` — only on the happy path.
+ */
 async function shutdown(sig: string) {
+  // (1) Idempotency guard.
+  const g = globalThis as unknown as { __shuttingDown?: boolean }
+  if (g.__shuttingDown) return
+  g.__shuttingDown = true
+
   logger.info(`received ${sig}, draining…`)
-  server.close()
-  process.exit(0)
+
+  // (2) 15s hard-kill fallback.
+  const hardKill = setTimeout(() => {
+    logger.error('shutdown exceeded 15s, hard-exit(1)')
+    process.exit(1)
+  }, 15_000)
+  hardKill.unref()
+
+  try {
+    // (3) Detach long-lived loops.
+    stopHealth()
+    stopActionSupervisor()
+    modulesWatcher?.close()
+
+    // (4) Abort live SSE streams and mark runs as FAILED/shutdown.
+    closeAllStreams()
+
+    // (5) Stop accepting new connections; drain in-flight requests
+    //     with a 10s budget so an upload can't block forever.
+    await Promise.race([
+      new Promise<void>((resolve) => server.close(() => resolve())),
+      new Promise<void>((resolve) => setTimeout(resolve, 10_000)),
+    ])
+
+    // (6) Reap any remaining children (action runs).
+    const killed = await killAllChildren(3_000)
+    if (killed > 0) logger.info(`reaped ${killed} child process(es)`)
+
+    logger.info('shutdown complete')
+    process.exit(0)
+  } catch (err) {
+    logger.error(`shutdown error: ${(err as Error).message}`)
+    process.exit(1)
+  }
 }
 process.on('SIGINT', () => void shutdown('SIGINT'))
 process.on('SIGTERM', () => void shutdown('SIGTERM'))

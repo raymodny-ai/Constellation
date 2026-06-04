@@ -6,7 +6,7 @@
  * file; the new value is printed to the server log.
  */
 import type { Context, MiddlewareHandler } from 'hono'
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { chmod, readFile, writeFile, access } from 'node:fs/promises'
 import { constants as FS } from 'node:fs'
 import path from 'node:path'
@@ -58,7 +58,14 @@ export function authMiddleware(expected: string): MiddlewareHandler {
   return async (c: Context, next) => {
     const header = c.req.header('authorization') ?? ''
     const presented = header.replace(/^Bearer\s+/i, '').trim()
-    if (!presented || presented !== expected) {
+    // Q4 — timing-safe compare.  Plain `!==` leaks the matched-prefix
+    // length via response timing.  `timingSafeEqual` throws on length
+    // mismatch, so we pre-check and return 401 before the call.
+    if (
+      !presented ||
+      presented.length !== expected.length ||
+      !timingSafeEqual(Buffer.from(presented), Buffer.from(expected))
+    ) {
       return c.json({ error: 'unauthorized', hint: 'provide Authorization: Bearer <token>' }, 401)
     }
     await next()

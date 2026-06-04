@@ -21,7 +21,7 @@
 import { readdir, readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { load as yamlLoad } from 'js-yaml'
-import { ManifestSchema, type ModuleManifest } from './manifest-schema.js'
+import { ManifestSchema, walkForProtoKeys, type ModuleManifest } from './manifest-schema.js'
 import { logger } from './logger.js'
 
 const REGISTRY: Map<string, ModuleManifest> = new Map()
@@ -79,7 +79,17 @@ export async function loadManifests(dir: string): Promise<ModuleManifest[]> {
     if (!s.isFile()) continue
     try {
       const raw = await readFile(full, 'utf8')
-      const parsed = ManifestSchema.parse(yamlLoad(raw))
+      const yamlParsed = yamlLoad(raw)
+      // S6 — pre-flight prototype-pollution guard.  Belt-and-suspenders:
+      // the same check is also enforced inside `ManifestSchema`'s
+      // superRefine, so even if the schema's `config: z.record(z.any())`
+      // ever loosens, a yaml containing `__proto__` etc. is still
+      // rejected at the loader boundary with a clean error message.
+      const polluted = walkForProtoKeys(yamlParsed, '')
+      if (polluted.length > 0) {
+        throw new Error(`forbidden prototype-pollution key(s): ${polluted.join(', ')}`)
+      }
+      const parsed = ManifestSchema.parse(yamlParsed)
       REGISTRY.set(parsed.id, parsed)
     } catch (err) {
       fileFailures++

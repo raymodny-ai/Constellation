@@ -77,11 +77,23 @@ async function runProbe(): Promise<HealthSnapshot> {
 let timer: NodeJS.Timeout | undefined
 
 /**
+ * Stop the periodic health probe.  Idempotent — safe to call when
+ * the probe was never started or was already stopped.  Used by the
+ * round-4 A5 graceful-shutdown orchestrator in `server/src/index.ts`.
+ */
+export function stopHealthProbe(): void {
+  if (timer) {
+    clearInterval(timer)
+    timer = undefined
+  }
+}
+
+/**
  * Start the 30-second probe.  Safe to call exactly once at boot.
- * Returns a stop function for tests.
+ * Returns the same `stopHealthProbe` function for tests.
  */
 export function startHealthProbe(): () => void {
-  if (timer) return () => undefined
+  if (timer) return stopHealthProbe
   // Fire the first probe immediately so /health has data on the
   // very first request after boot, then settle into the interval.
   void runProbe()
@@ -106,12 +118,7 @@ export function startHealthProbe(): () => void {
       .catch((err) => logger.error({ err: (err as Error).message }, 'health_probe_failed'))
   }, PROBE_INTERVAL_MS)
   timer.unref?.()
-  return () => {
-    if (timer) {
-      clearInterval(timer)
-      timer = undefined
-    }
-  }
+  return stopHealthProbe
 }
 
 export function getHealthSnapshot(): HealthSnapshot {

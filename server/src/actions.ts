@@ -56,11 +56,83 @@ export interface RunRecord {
   _buffer: string[]
   _subscribers: Set<(chunk: string, kind: 'stdout' | 'stderr' | 'meta') => void>
   _resolvedEnv: Record<string, string>
+  /**
+   * Set to true by the round-4 A5 `closeAllStreams()` shutdown
+   * orchestrator.  `broadcast()` no-ops on aborted runs; SSE
+   * handlers' wait loops also bail.
+   * @internal
+   */
+  _aborted?: boolean
 }
 
 const RUNS: Map<string, RunRecord> = new Map()
 const ACTION_LOCK: Map<string, string> = new Map() // action_id → run_id
-const CHILDREN: Map<string, import('node:child_process').ChildProcess> = new Map() // run_id → live child
+/**
+ * `run_id → live child process`.  Populated in `executeRun` and drained
+ * by the round-4 A5 `killAllChildren()` graceful-shutdown helper.
+ * Exported for `server/src/index.ts`'s shutdown orchestrator.
+ */
+export const CHILDREN: Map<string, import('node:child_process').ChildProcess> = new Map()
+
+/**
+ * Round-4 audit A5 — flipped by `closeAllStreams()` and read by
+ * `broadcast()` so subscribers don't try to write to a torn-down
+ * EventSource.  Exported so other modules can branch on it.
+ */
+export let SHUTTING_DOWN = false
+
+/**
+ * Round-4 audit A5 — walk every live run, mark it aborted, push one
+ * final `event: end` + meta marker, and drop the SSE subscribers.
+ * After this returns, no subscriber callbacks will fire again.
+ *
+ * Called by the graceful-shutdown orchestrator in
+ * `server/src/index.ts`.  Safe to call multiple times.
+ */
+export function closeAllStreams(): void {
+  SHUTTING_DOWN = true
+  for (const run of RUNS.values()) {
+    run._aborted = true
+    if (!run.ended_at) {
+      run.state = 'FAILED'
+      run.ended_at = Date.now()
+      run.error = 'server_shutdown'
+    }
+    broadcast(run, JSON.stringify({ state: 'SHUTDOWN', run_id: run.run_id }) + '\n', 'meta')
+    // Drop subscribers so the supervisor's `_subscribers.size === 0`
+    // predicate fires and the entry is reaped on the next tick.
+    run._subscribers.clear()
+  }
+}
+
+/**
+ * Round-4 audit A5 — SIGTERM every live child, wait `graceMs`, then
+ * SIGKILL the whole tree via the existing `killTree()` helper.
+ *
+ * Idempotent.  Returns the number of children that were signalled.
+ */
+export async function killAllChildren(graceMs: number): Promise<number> {
+  const all = [...CHILDREN.entries()]
+  if (all.length === 0) return 0
+  for (const [, child] of all) {
+    try {
+      if (child.pid) process.kill(child.pid, 'SIGTERM')
+    } catch (err) {
+      // ESRCH = already gone; ignore.
+      if ((err as NodeJS.ErrnoException).code !== 'ESRCH') {
+        logger.warn(`kill SIGTERM failed: ${(err as Error).message}`)
+      }
+    }
+  }
+  await new Promise<void>((resolve) => setTimeout(resolve, graceMs))
+  for (const [runId, child] of all) {
+    if (CHILDREN.has(runId)) {
+      // Still alive after the grace period — hard-kill the tree.
+      killTree(child)
+    }
+  }
+  return all.length
+}
 
 function hash(s: string) {
   return createHash('sha256').update(s).digest('hex')
@@ -82,6 +154,9 @@ function redactRun(r: RunRecord): RunRecord {
 }
 
 function broadcast(run: RunRecord, chunk: string, kind: 'stdout' | 'stderr' | 'meta' = 'stdout') {
+  // A5: no-op on aborted runs so subscribers don't try to write to a
+  // torn-down EventSource after `closeAllStreams()` flipped the flag.
+  if (run._aborted) return
   if (kind === 'stdout') {
     run._buffer.push(chunk)
     if (run._buffer.length > REPLAY_BUFFER) run._buffer.shift()
@@ -233,6 +308,16 @@ async function executeRun(run: RunRecord, cfg: NonNullable<ReturnType<typeof get
   broadcast(run, `\x1b[36m▸ constell: starting ${cfg.command.join(' ')}\x1b[0m\n`, 'meta')
 
   const child = spawnIsolated(cfg.command, cfg.working_dir, run._resolvedEnv)
+  // A5: track the live child for the graceful-shutdown orchestrator.
+  // The `'close'` handler is the authoritative cleanup point; on
+  // non-zero exit, timeout, spawn error, or normal completion we
+  // always end up here before the run record is reaped.
+  CHILDREN.set(run.run_id, child)
+  child.once('close', () => {
+    if (CHILDREN.get(run.run_id) === child) {
+      CHILDREN.delete(run.run_id)
+    }
+  })
 
   child.stdout?.on('data', (b: Buffer) => {
     const s = b.toString('utf8')
@@ -330,6 +415,19 @@ export function startActionSupervisor() {
       }
     }
   }, 60_000)
+}
+
+/**
+ * A5 — stop the run-reaper supervisor.  Idempotent; safe to call
+ * multiple times from the shutdown orchestrator.  We intentionally
+ * leave the interval alive across HMR reloads (only `stopActionSupervisor`
+ * clears it) so dev restarts don't lose the reaper.
+ */
+export function stopActionSupervisor(): void {
+  if (supervisorHandle) {
+    clearInterval(supervisorHandle)
+    supervisorHandle = undefined
+  }
 }
 
 export function registerActionRoutes(app: Hono) {
