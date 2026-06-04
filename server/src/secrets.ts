@@ -21,6 +21,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { logger } from './logger.js'
 import { appendAudit, listAudit as listSecretAudit } from './audit.js'
 import { testKey } from './secret-testers.js'
+import { metrics } from './metrics.js'
 
 interface SecretsCtx {
   dataDir: string
@@ -192,10 +193,12 @@ export function registerSecretRoutes(app: Hono, ctx: SecretsCtx) {
       const result = await testKey(name, value)
       const ms = Date.now() - t0
       await appendAudit(name, { action: 'test', ok: result.ok, ms, status: result.status, note: result.note })
+      metrics.inc('secret_tests_total', { name, result: result.ok ? 'ok' : 'fail' })
       return c.json({ ok: result.ok, status: result.status, ms, note: result.note })
     } catch (err) {
       const ms = Date.now() - t0
       await appendAudit(name, { action: 'test', ok: false, ms, error: (err as Error).message })
+      metrics.inc('secret_tests_total', { name, result: 'error' })
       return c.json({ ok: false, error: (err as Error).message, ms }, 502)
     }
   })

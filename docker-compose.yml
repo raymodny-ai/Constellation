@@ -10,14 +10,24 @@ services:
       - ./modules:/app/modules:ro
       - ./data:/app/data
       # Mount the *real* secrets file from the workspace, read-only.
-      # Replace this path with the actual location of .env.secrets.
+      # Adjust the left-hand path to wherever your .env.secrets lives
+      # on the host.  The right-hand path is fixed to /app/.env.secrets
+      # because that is what SECRETS_FILE (below) points at.
       - /vol1/@apphome/trim.openclaw/data/workspace/.env.secrets:/app/.env.secrets:ro
     environment:
       - NODE_ENV=production
-      - CONSTELLATION_PORT=8521
+      - CONSTELLATION_PORT=8521       # backend HTTP port (UI also served from this port)
       - CONSTELLATION_DATA_DIR=/app/data
+      # Path (inside the container) to the .env.secrets file.  The
+      # mount above puts the file at /app/.env.secrets; keep these
+      # two in sync.  On a bare-metal / non-docker run, set this to
+      # the absolute host path before launching the server.
       - SECRETS_FILE=/app/.env.secrets
       - MODULES_DIR=/app/modules
+      # Optional: comma-separated extra CORS origins (e.g. a separately
+      # hosted LAN PWA).  Defaults to the Vite dev server.  Leave
+      # commented out unless you actually need cross-origin access.
+      # - CORS_ORIGINS=http://nas.lan:8521
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:8521/api/v1/health"]
       interval: 30s

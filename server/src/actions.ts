@@ -24,6 +24,7 @@ import path from 'node:path'
 import { getManifest } from './modules.js'
 import { logger } from './logger.js'
 import { appendAudit, auditFile } from './audit.js'
+import { metrics } from './metrics.js'
 
 const MAX_CONCURRENT = 3
 const REPLAY_BUFFER = 200 // SSE replay chunk count per run
@@ -200,6 +201,8 @@ export async function startRun(actionId: string, secretsFile: string): Promise<R
   }
   RUNS.set(record.run_id, record)
   ACTION_LOCK.set(actionId, record.run_id)
+  metrics.inc('action_runs_started_total', { action_id: actionId })
+  updateConcurrentGauge()
 
   // Fire-and-forget; supervisor in startActionSupervisor() reaps dead runs.
   void executeRun(record, m.action).catch((err) => {
@@ -214,6 +217,7 @@ export async function startRun(actionId: string, secretsFile: string): Promise<R
     if (ACTION_LOCK.get(actionId) === record.run_id) {
       ACTION_LOCK.delete(actionId)
     }
+    updateConcurrentGauge()
   })
 
   return redactRun(record)
@@ -281,6 +285,15 @@ async function executeRun(run: RunRecord, cfg: NonNullable<ReturnType<typeof get
   // Lock release is centralised in startRun's .finally() so that
   // *any* throw from executeRun (including the early `!cfg` check)
   // still clears ACTION_LOCK.
+  metrics.inc('action_runs_finished_total', {
+    action_id: run.action_id,
+    state: run.state,
+  })
+  if (typeof run.duration_ms === 'number') {
+    metrics.observe('action_duration_ms', run.duration_ms, {
+      action_id: run.action_id,
+    })
+  }
   void appendAudit(run.action_id, {
     run_id: run.run_id,
     state: run.state,
@@ -290,6 +303,14 @@ async function executeRun(run: RunRecord, cfg: NonNullable<ReturnType<typeof get
     stderr_sha256: run.stderr_sha256,
     timed_out: timedOut,
   })
+}
+
+function updateConcurrentGauge() {
+  let active = 0
+  for (const r of RUNS.values()) {
+    if (!r.ended_at) active++
+  }
+  metrics.set('action_runs_concurrent', active)
 }
 
 function currentlyFinished(): number {

@@ -190,6 +190,36 @@ export function ActionRunner({ manifest }: { manifest: ModuleManifest }) {
                 <li>· 缺少 {cfg.env_required.join(', ')} 会以 412 拒绝启动。</li>
               )}
             </ul>
+            {cfg.env_required.length > 0 && (
+              <div className="rounded-md border border-border bg-card/40 p-2">
+                <div className="text-[10px] text-muted-foreground uppercase tracking-wider mb-1">
+                  依赖凭证状态
+                </div>
+                <ul className="text-xs space-y-0.5">
+                  {cfg.env_required.map((k) => {
+                    const t = useSecretsStore.getState().lastTested[k]
+                    const ok = t?.ok === true
+                    const err = t?.ok === false
+                    const fresh = !t
+                    const tone = ok
+                      ? 'text-success'
+                      : err
+                        ? 'text-destructive'
+                        : 'text-muted-foreground'
+                    const tag = ok ? '✓ 已通过' : err ? '✗ 异常' : '— 未测活'
+                    return (
+                      <li key={k} className="flex items-center gap-2 font-mono">
+                        <span className="truncate">{k}</span>
+                        <span className={`ml-auto ${tone}`}>
+                          {tag}
+                          {fresh || !t?.note ? '' : ` · ${t.note}`}
+                        </span>
+                      </li>
+                    )
+                  })}
+                </ul>
+              </div>
+            )}
           </div>
         }
       >

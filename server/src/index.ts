@@ -19,6 +19,7 @@ import { registerActionRoutes, startActionSupervisor } from './actions.js'
 import { registerSecretRoutes } from './secrets.js'
 import { registerAuditRoutes } from './audit.js'
 import { registerHealthRoute } from './health.js'
+import { renderMetrics } from './metrics.js'
 import { logger } from './logger.js'
 
 const __filename = fileURLToPath(import.meta.url)
@@ -97,6 +98,14 @@ app.use('*', async (c, next) => {
 
 // Public routes — must NOT require auth.
 app.get('/api/v1/health', ...(await registerHealthRoute({ modulesDir: MODULES_DIR })))
+// Prometheus-compatible scrape endpoint.  Public on purpose: the user
+// pattern is to run the scraper on the same host (or a sidecar), so
+// gating it behind the Bearer would force operators to put a token
+// in the prometheus.yml.  Metrics carry only counters/gauges with
+// truncated labels — no secret values ever leak through this path.
+app.get('/api/v1/metrics', (c) =>
+  c.text(renderMetrics(), 200, { 'content-type': 'text/plain; version=0.0.4; charset=utf-8' }),
+)
 app.post('/api/v1/auth/setup', ...(await import('./auth.js').then((m) => m.authSetupHandler(DATA_DIR))))
 
 // Authenticated routes

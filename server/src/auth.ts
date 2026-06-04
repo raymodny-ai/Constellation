@@ -6,7 +6,7 @@
  * file; the new value is printed to the server log.
  */
 import type { Context, MiddlewareHandler } from 'hono'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { chmod, readFile, writeFile, access } from 'node:fs/promises'
 import { constants as FS } from 'node:fs'
 import path from 'node:path'
@@ -14,18 +14,42 @@ import { logger } from './logger.js'
 
 const TOKEN_FILE = '.constellation-token'
 
+/**
+ * Token fingerprint — a stable 12-char hex prefix of the SHA-256 of
+ * the active token.  Written into every audit entry so we can trace
+ * ops back to a token (or token rotation) even though v1 is single-user.
+ * Module-level on purpose: there is only one active token at a time.
+ */
+let activeFingerprint: string | null = null
+
+function fingerprint(token: string): string {
+  return createHash('sha256').update(token).digest('hex').slice(0, 12)
+}
+
+export function setActiveToken(token: string) {
+  activeFingerprint = fingerprint(token)
+}
+
+export function getActiveTokenFingerprint(): string | null {
+  return activeFingerprint
+}
+
 export async function ensureToken(dataDir: string): Promise<string> {
   const file = path.join(dataDir, TOKEN_FILE)
   try {
     await access(file, FS.F_OK)
     const existing = (await readFile(file, 'utf8')).trim()
-    if (existing.length >= 32) return existing
+    if (existing.length >= 32) {
+      setActiveToken(existing)
+      return existing
+    }
   } catch {
     // first run
   }
   const fresh = randomBytes(32).toString('base64url')
   await writeFile(file, fresh, { mode: 0o600 })
   await chmod(file, 0o600)
+  setActiveToken(fresh)
   logger.info(`generated new API token at ${file}`)
   return fresh
 }
@@ -58,7 +82,11 @@ export function authSetupHandler(dataDir: string) {
       const fresh = randomBytes(32).toString('base64url')
       await writeFile(file, fresh, { mode: 0o600 })
       await chmod(file, 0o600)
-      logger.info('API token rotated via /auth/setup')
+      setActiveToken(fresh)
+      // Re-print the rotated token in the server log so admins can see
+      // it from `docker logs` without needing browser access.  The old
+      // token is invalidated by the file rewrite above.
+      logger.info(`API token rotated via /auth/setup — new value: ${fresh}`)
       return c.json({ token: fresh })
     },
   ] as const

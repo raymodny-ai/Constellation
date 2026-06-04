@@ -8,6 +8,7 @@
 import { appendFile, readFile, readdir, stat, unlink } from 'node:fs/promises'
 import { existsSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
+import { getActiveTokenFingerprint } from './auth.js'
 
 interface Ctx {
   dataDir: string
@@ -41,6 +42,12 @@ export async function appendAudit(name: string, payload: Record<string, unknown>
       ts: new Date().toISOString(),
       category: isAction ? 'actions' : 'secrets',
       name,
+      // Audit-traceability: every line carries the SHA-256 prefix of
+      // whatever token was active when the op happened.  Lets us tell
+      // "this rotate happened under token fp:abc…" from "this one
+      // happened after a token rotation to fp:def…" even though v1
+      // is single-user.  Null for any pre-auth / startup path.
+      user_token_fingerprint: getActiveTokenFingerprint(),
       ...payload,
     }) + '\n'
   const target = isAction ? actionsFile(CTX) : secretsFile(CTX)
