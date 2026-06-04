@@ -1,6 +1,6 @@
 # Constellation Web UI — 项目总览
 
-> **版本**：v1.0.0（2026-06-04 首个稳定版）
+> **版本**：v1.0.1（2026-06-04 round-4 审计收尾，源兼容 1.0.0）
 > **仓库**：`raymodny-ai/Constellation`
 > **定位**：LAN-only 的项目、脚本、密钥统一聚合面板
 
@@ -206,7 +206,7 @@ constellation/
 ├── .env.secrets.example    密钥文件模板
 ├── CONTRIBUTING.md         模块作者上手指南
 ├── CHANGELOG.md            版本变更日志
-└── README.md               项目简介（带 v1.0.0 徽章）
+└── README.md               项目简介（带 v1.0.1 徽章）
 ```
 
 ### 4.1 关键文件职责
@@ -648,7 +648,7 @@ grep "req_xxxxxxxx" data/logs/constellation.$(date +%F).log
 
 ### 11.4 版本策略（SemVer）
 
-- 当前已发布 `v1.0.0`（首个稳定版）
+- 当前已发布 `v1.0.1`（round-4 收尾 / 源兼容 1.0.0）；`v1.0.0` 仍为 round-3 闭环基线
 - 同步 `CHANGELOG.md` 与 `README.md` 顶部徽章
 - 重大不兼容变更 → MAJOR；新增模块 / 新增 API 端点 → MINOR；bugfix / 文档 → PATCH
 - 大版本前在 `docs/PROJECT.md` 标灰"deprecated"字段
