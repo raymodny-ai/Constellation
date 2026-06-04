@@ -12,9 +12,24 @@
  *  2. One-click rollback: every rotation is preceded by a timestamped
  *     `cp`.  The /secrets/rollback endpoint lists those backups and
  *     restores any of them.
+ *
+ * H3 (round-3 audit) — extra hardening on top of the above:
+ *
+ *  · Cross-process file lock via `mkdir EEXIST` so two simultaneous
+ *    `POST /secrets/:name/rotate` or `POST /secrets/rollback` cannot
+ *    race on the file.  Up to 5s of retry with exponential backoff
+ *    (50ms → 100ms → 200ms … capped).
+ *  · Post-write format validation: after every `atomicWrite` we
+ *    re-parse the new file through `readDict`.  If the parsed key
+ *    count disagrees with the dict we *intended* to write, or any
+ *    key is empty, we roll back to the pre-write backup and surface
+ *    `format_validation_failed` to the caller.
+ *  · Backup retention cap: a 1-hour `setInterval` prunes the
+ *    `*.bak-*` files in the secrets dir down to the most recent
+ *    `CONSTELLATION_SECRETS_BACKUPS` (default 5) by mtime.
  */
 import type { Hono } from 'hono'
-import { chmod, copyFile, readdir, readFile, rename, stat, writeFile, unlink } from 'node:fs/promises'
+import { chmod, copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile, unlink } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { createHash, randomBytes } from 'node:crypto'
@@ -30,6 +45,12 @@ interface SecretsCtx {
 
 const BACKUP_PREFIX = '.env.secrets.bak-'
 const BAK_RE = new RegExp(`^\\.env\\.secrets\\.bak-(\\d{8})-(\\d{6})$`)
+const LOCK_DIR_NAME = '.env.secrets.lock'
+const LOCK_WAIT_MS = 5_000
+const BACKUP_CAP = Math.max(
+  1,
+  Number(process.env.CONSTELLATION_SECRETS_BACKUPS ?? 5),
+)
 
 function stamp(): string {
   const d = new Date()
@@ -113,7 +134,113 @@ async function listBackups(secretsFile: string): Promise<{ name: string; ts: num
   return out.sort((a, b) => b.ts - a.ts)
 }
 
+/**
+ * Cross-process advisory lock.  mkdir is atomic on POSIX *and* on
+ * Windows, so an EEXIST collision is a reliable "someone else is
+ * holding it" signal — better than `proper-lockfile` for our small
+ * key-only file.  We retry with exponential backoff up to LOCK_WAIT_MS.
+ */
+async function withLock<T>(lockDir: string, fn: () => Promise<T>): Promise<T> {
+  const start = Date.now()
+  let delay = 50
+  // mkdir is atomic; if it already exists, the dir was either left
+  // behind by a crashed previous holder (we still wait) or another
+  // process is currently rotating.
+  // eslint-disable-next-line no-constant-condition
+  while (true) {
+    try {
+      await mkdir(lockDir)
+      break
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code
+      if (code !== 'EEXIST' && code !== 'EPERM') throw err
+      if (Date.now() - start > LOCK_WAIT_MS) {
+        throw Object.assign(new Error('lock_timeout'), { status: 503 })
+      }
+      await new Promise((r) => setTimeout(r, delay))
+      delay = Math.min(delay * 2, 800)
+    }
+  }
+  try {
+    return await fn()
+  } finally {
+    await rm(lockDir, { recursive: false, force: true }).catch(() => undefined)
+  }
+}
+
+/**
+ * Post-write sanity check.  Re-parse the file we just wrote and
+ * assert the dict we asked for is what landed on disk — catches the
+ * rare case where atomicWrite succeeded but a symlink, charset, or
+ * trailing-CRLF bug silently mangled the content.
+ */
+async function validateWrittenFile(file: string, expected: Record<string, string>) {
+  const got = await readDict(file)
+  const expKeys = Object.keys(expected)
+  const gotKeys = Object.keys(got)
+  if (expKeys.length !== gotKeys.length) {
+    throw Object.assign(
+      new Error(`key count mismatch: wrote ${expKeys.length}, parsed ${gotKeys.length}`),
+      { status: 422 },
+    )
+  }
+  for (const k of expKeys) {
+    if (got[k] !== expected[k]) {
+      throw Object.assign(
+        new Error(`value mismatch for ${k}`),
+        { status: 422 },
+      )
+    }
+  }
+  for (const v of Object.values(got)) {
+    if (!v) {
+      throw Object.assign(new Error('empty value in written file'), { status: 422 })
+    }
+  }
+}
+
+/**
+ * Hourly pruning of `*.bak-*` files, keeping the most recent
+ * `BACKUP_CAP` by mtime.  Best-effort — a failed unlink is logged
+ * but not surfaced.
+ */
+function startBackupPruner(secretsFile: string) {
+  const dir = path.dirname(secretsFile)
+  const tick = async () => {
+    const all = (await readdir(dir).catch(() => []))
+      .filter((f) => BAK_RE.test(f))
+    if (all.length <= BACKUP_CAP) return
+    const stats = await Promise.all(
+      all.map(async (f) => {
+        const full = path.join(dir, f)
+        const s = await stat(full).catch(() => null)
+        return s ? { full, mtime: s.mtimeMs } : null
+      }),
+    )
+    const sorted = stats
+      .filter((x): x is { full: string; mtime: number } => !!x)
+      .sort((a, b) => b.mtime - a.mtime)
+    const excess = sorted.slice(BACKUP_CAP)
+    for (const e of excess) {
+      await unlink(e.full).catch((err) =>
+        logger.warn({ err: (err as Error).message, file: e.full }, 'prune_backup_failed'),
+      )
+    }
+    if (excess.length) {
+      logger.info({ pruned: excess.length, kept: BACKUP_CAP }, 'backup_pruner_tick')
+    }
+  }
+  // First run on next tick, then every hour.
+  setTimeout(tick, 5_000).unref()
+  const handle = setInterval(tick, 60 * 60 * 1_000)
+  handle.unref()
+  return () => clearInterval(handle)
+}
+
 export function registerSecretRoutes(app: Hono, ctx: SecretsCtx) {
+  const lockDir = path.join(ctx.dataDir, LOCK_DIR_NAME)
+  // Start the hourly retention pruner for this process.
+  startBackupPruner(ctx.secretsFile)
   // List (masked) — never returns plaintext.
   app.get('/secrets', async (c) => {
     const dict = await readDict(ctx.secretsFile)
@@ -146,38 +273,70 @@ export function registerSecretRoutes(app: Hono, ctx: SecretsCtx) {
       return c.json({ error: 'value_empty_after_sanitise' }, 400)
     }
 
-    const dict = await readDict(ctx.secretsFile)
-    const oldValue = dict[name] ?? ''
-    const backup = `${ctx.secretsFile}.bak-${stamp()}`
     try {
-      if (existsSync(ctx.secretsFile)) {
-        await copyFile(ctx.secretsFile, backup)
-        await chmod(backup, 0o600)
-      }
-    } catch (err) {
-      return c.json({ error: 'backup_failed', detail: (err as Error).message }, 500)
-    }
+      const out = await withLock(lockDir, async () => {
+        const dict = await readDict(ctx.secretsFile)
+        const oldValue = dict[name] ?? ''
+        const backup = `${ctx.secretsFile}.bak-${stamp()}`
+        try {
+          if (existsSync(ctx.secretsFile)) {
+            await copyFile(ctx.secretsFile, backup)
+            await chmod(backup, 0o600)
+          }
+        } catch (err) {
+          return { status: 500, body: { error: 'backup_failed', detail: (err as Error).message } }
+        }
 
-    dict[name] = cleanValue
-    try {
-      await atomicWrite(ctx.secretsFile, serialise(dict))
-    } catch (err) {
-      // Attempt to roll back the write from the backup.
-      if (existsSync(backup)) {
-        await copyFile(backup, ctx.secretsFile).catch(() => undefined)
+        dict[name] = cleanValue
+        try {
+          await atomicWrite(ctx.secretsFile, serialise(dict))
+        } catch (err) {
+          if (existsSync(backup)) {
+            await copyFile(backup, ctx.secretsFile).catch(() => undefined)
+          }
+          return { status: 500, body: { error: 'write_failed', detail: (err as Error).message } }
+        }
+        // Re-parse what we just wrote — catches charset / symlink / chmod bugs.
+        try {
+          await validateWrittenFile(ctx.secretsFile, dict)
+        } catch (err) {
+          if (existsSync(backup)) {
+            await copyFile(backup, ctx.secretsFile).catch(() => undefined)
+          }
+          return {
+            status: (err as { status?: number }).status ?? 422,
+            body: { error: 'format_validation_failed', detail: (err as Error).message },
+          }
+        }
+        return { status: 200, body: { oldValue, backup, dict } }
+      })
+      if (out.status !== 200) {
+        return c.json(out.body, out.status as 400 | 422 | 500)
       }
-      return c.json({ error: 'write_failed', detail: (err as Error).message }, 500)
+      const { oldValue, backup, dict } = out.body as {
+        oldValue: string
+        backup: string
+        dict: Record<string, string>
+      }
+      await appendAudit(name, {
+        action: 'rotate',
+        old_fp: fingerprint(oldValue),
+        new_fp: fingerprint(cleanValue),
+        new_sha256_short: sha(cleanValue),
+        backup,
+      })
+      logger.info(
+        { name, backup: path.basename(backup), dict_keys: Object.keys(dict).length },
+        'secret_rotated',
+      )
+      return c.json({ ok: true, fingerprint: fingerprint(cleanValue), backup: path.basename(backup) })
+    } catch (err) {
+      const status = (err as { status?: number }).status ?? 500
+      if (status === 503) {
+        return c.json({ error: 'lock_timeout', detail: 'another secrets operation is in progress' }, 503)
+      }
+      return c.json({ error: 'rotate_failed', detail: (err as Error).message }, 500)
     }
-
-    await appendAudit(name, {
-      action: 'rotate',
-      old_fp: fingerprint(oldValue),
-      new_fp: fingerprint(cleanValue),
-      new_sha256_short: sha(cleanValue),
-      backup,
-    })
-    logger.info(`secret ${name} rotated, backup ${path.basename(backup)}`)
-    return c.json({ ok: true, fingerprint: fingerprint(cleanValue), backup: path.basename(backup) })
   })
 
   // Test
@@ -204,30 +363,46 @@ export function registerSecretRoutes(app: Hono, ctx: SecretsCtx) {
   })
 
   // Rollback
-  app.get('/secrets/backups', async (c) => c.json({ backups: await listBackups(ctx.secretsFile) }))
+  app.get('/secrets/backups', async (c) => {
+    const backups = await listBackups(ctx.secretsFile)
+    return c.json({ backups, count: backups.length, cap: BACKUP_CAP })
+  })
 
   app.post('/secrets/rollback', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { backup?: string }
     if (!body.backup) return c.json({ error: 'missing_backup' }, 400)
     const target = path.join(path.dirname(ctx.secretsFile), body.backup)
     if (!existsSync(target)) return c.json({ error: 'backup_not_found' }, 404)
-    // safety belt: prepend current state to a *new* backup first
-    if (existsSync(ctx.secretsFile)) {
-      const preRollback = `${ctx.secretsFile}.bak-${stamp()}-prerollback`
-      await copyFile(ctx.secretsFile, preRollback)
-      await chmod(preRollback, 0o600)
+    try {
+      const restoredFrom = await withLock(lockDir, async () => {
+        // safety belt: prepend current state to a *new* backup first
+        if (existsSync(ctx.secretsFile)) {
+          const preRollback = `${ctx.secretsFile}.bak-${stamp()}-prerollback`
+          await copyFile(ctx.secretsFile, preRollback)
+          await chmod(preRollback, 0o600)
+        }
+        await copyFile(target, ctx.secretsFile)
+        await chmod(ctx.secretsFile, 0o600)
+        return body.backup as string
+      })
+      await appendAudit('__rollback__', { action: 'rollback', restored_from: restoredFrom })
+      logger.info({ restored_from: restoredFrom }, 'secrets_rolled_back')
+      return c.json({ ok: true })
+    } catch (err) {
+      const status = (err as { status?: number }).status ?? 500
+      if (status === 503) {
+        return c.json({ error: 'lock_timeout', detail: 'another secrets operation is in progress' }, 503)
+      }
+      return c.json({ error: 'rollback_failed', detail: (err as Error).message }, 500)
     }
-    await copyFile(target, ctx.secretsFile)
-    await chmod(ctx.secretsFile, 0o600)
-    await appendAudit('__rollback__', { action: 'rollback', restored_from: body.backup })
-    logger.info(`secrets rolled back to ${body.backup}`)
-    return c.json({ ok: true })
   })
 
   // Audit history (delegated to audit module but namespaced under /secrets)
   app.get('/secrets/audit', async (c) => {
     const limit = Number(c.req.query('limit') ?? 100)
-    const items = (await listSecretAudit(limit)).filter((l) => l.category === 'secrets')
+    const items = (await listSecretAudit({ category: 'secrets', limit })).filter(
+      (l) => l.category === 'secrets',
+    )
     return c.json({ items })
   })
 }

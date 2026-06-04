@@ -10,6 +10,7 @@ import { serve } from '@hono/node-server'
 import { serveStatic } from '@hono/node-server/serve-static'
 import { readFile, mkdir, stat } from 'node:fs/promises'
 import { existsSync, watch } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -18,9 +19,9 @@ import { registerModuleRoutes, loadManifests } from './modules.js'
 import { registerActionRoutes, startActionSupervisor } from './actions.js'
 import { registerSecretRoutes } from './secrets.js'
 import { registerAuditRoutes } from './audit.js'
-import { registerHealthRoute } from './health.js'
+import { registerHealthRoute, startHealthProbe } from './health.js'
 import { renderMetrics } from './metrics.js'
-import { logger } from './logger.js'
+import { logger, withRequestContext, configureLogFile } from './logger.js'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -31,9 +32,18 @@ const SECRETS_FILE = process.env.SECRETS_FILE ?? path.resolve(process.cwd(), '.e
 const MODULES_DIR = process.env.MODULES_DIR ?? path.resolve(process.cwd(), 'modules')
 const DIST_DIR = path.resolve(__dirname, '../dist')
 
+function debounce<T extends (...args: any[]) => unknown>(fn: T, ms: number): T {
+  let h: NodeJS.Timeout | undefined
+  return ((...args: Parameters<T>) => {
+    if (h) clearTimeout(h)
+    h = setTimeout(() => fn(...args), ms)
+  }) as T
+}
+
 await mkdir(DATA_DIR, { recursive: true })
 await mkdir(path.join(DATA_DIR, 'audit'), { recursive: true })
 await mkdir(path.join(DATA_DIR, 'module-cache'), { recursive: true })
+configureLogFile(DATA_DIR)
 
 const token = await ensureToken(DATA_DIR)
 logger.banner(token, {
@@ -96,6 +106,16 @@ app.use('*', async (c, next) => {
   logger.info(`${c.req.method} ${c.req.path} → ${c.res.status} (${ms}ms)`)
 })
 
+// H1 — per-request ID for log correlation.  Accept an inbound
+// x-request-id if it matches a safe charset, otherwise mint a UUID.
+app.use('*', async (c, next) => {
+  const inbound = c.req.header('x-request-id')
+  const requestId =
+    inbound && /^[\w.-]{1,128}$/.test(inbound) ? inbound : randomUUID()
+  c.res.headers.set('x-request-id', requestId)
+  await withRequestContext({ request_id: requestId }, () => next())
+})
+
 // Public routes — must NOT require auth.
 app.get('/api/v1/health', ...(await registerHealthRoute({ modulesDir: MODULES_DIR })))
 // Prometheus-compatible scrape endpoint.  Public on purpose: the user
@@ -107,6 +127,28 @@ app.get('/api/v1/metrics', (c) =>
   c.text(renderMetrics(), 200, { 'content-type': 'text/plain; version=0.0.4; charset=utf-8' }),
 )
 app.post('/api/v1/auth/setup', ...(await import('./auth.js').then((m) => m.authSetupHandler(DATA_DIR))))
+
+// H5 — restart-self API.  Loopback-only on purpose: this is an
+// operational escape hatch for the CLI / system tray, not an
+// authenticated management endpoint.
+app.post('/api/v1/_self/restart', (c) => {
+  const remote = c.req.header('x-forwarded-for')?.split(',')[0]?.trim()
+  // c.req.raw is the Node IncomingMessage on @hono/node-server.
+  const raw = c.req.raw as unknown as { socket?: { remoteAddress?: string } }
+  const socketAddr = raw.socket?.remoteAddress ?? ''
+  const isLoopback =
+    socketAddr === '127.0.0.1' ||
+    socketAddr === '::1' ||
+    socketAddr === '::ffff:127.0.0.1' ||
+    remote === '127.0.0.1' ||
+    remote === '::1'
+  if (!isLoopback) {
+    return c.json({ error: 'loopback_only' }, 403)
+  }
+  logger.warn('restart_self_requested')
+  setTimeout(() => process.exit(0), 100)
+  return c.json({ ok: true, message: 'restarting' })
+})
 
 // Authenticated routes
 const api = new Hono()
@@ -137,13 +179,23 @@ if (existsSync(DIST_DIR)) {
 // Initial manifest scan + watch.
 await loadManifests(MODULES_DIR).catch((err) => logger.error('manifest load failed', err))
 if (existsSync(MODULES_DIR)) {
-  watch(MODULES_DIR, { recursive: false }, async () => {
-    logger.info('modules/ changed, reloading manifests')
-    await loadManifests(MODULES_DIR).catch((err) => logger.error('manifest reload failed', err))
-  })
+  // Recursive so adding a new subdir (e.g. modules/legacy/) also
+  // fires a reload.  We swallow the EBADF / EPERM that some editors
+  // trigger with their atomic-save dance — the next legitimate
+  // change will re-load.
+  watch(
+    MODULES_DIR,
+    { recursive: true },
+    debounce(() => {
+      logger.info('modules/ changed, reloading manifests')
+      loadManifests(MODULES_DIR).catch((err) => logger.error('manifest reload failed', err))
+    }, 250),
+  ).on('error', (err) => logger.warn(`modules watch error: ${err.message}`))
 }
 
 startActionSupervisor()
+// H5 — 30s periodic health probe (caches results for /api/v1/health).
+startHealthProbe()
 
 const server = serve({ port: PORT, fetch: app.fetch }, (info) => {
   logger.info(`Constellation listening on http://localhost:${info.port}`)

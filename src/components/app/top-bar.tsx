@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { Search, Settings, Bell, Sun, Moon, MonitorSmartphone } from 'lucide-react'
-import { useQuery } from '@tanstack/react-query'
+import { Search, Settings, Bell, Sun, Moon, MonitorSmartphone, FileBox, RefreshCw } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
 import { StatusDot } from '@/components/app/status-dot'
 import { ThemeToggle } from '@/components/app/theme-toggle'
 import { useGlobalShortcuts } from '@/hooks/use-global-shortcuts'
 import { cn, formatRelative } from '@/lib/utils'
 import { secureFetch } from '@/lib/secure-fetch'
+import { toastBus } from '@/components/app/toast-host'
 
 interface AuditItem {
   ts?: string
@@ -71,6 +72,35 @@ export function TopBar() {
 
   const items = audit.data?.items ?? []
   const hasFailures = items.some((i) => i.ok === false || i.state === 'FAILED' || i.state === 'TIMEOUT')
+
+  // H2 (round-3 audit) — manifest health badge.  Polls the public
+  // /modules/_status endpoint every 15s.  When the reload streak
+  // has failures, render a destructive-tinted pill pointing at the
+  // offending yaml.  A "reload" button forces a fresh parse.
+  const qc = useQueryClient()
+  const modStatus = useQuery({
+    queryKey: ['modules-status'],
+    queryFn: () =>
+      secureFetch<{
+        lastLoadedAt: number | null
+        count: number
+        failureCount: number
+        lastError: { file: string; message: string; at: number } | null
+      }>('/api/v1/modules/_status'),
+    refetchInterval: 15_000,
+    staleTime: 10_000,
+    retry: 1,
+  })
+  const reloadMods = useMutation({
+    mutationFn: () => secureFetch<{ reloaded: number }>('/api/v1/modules/_reload', { method: 'POST' }),
+    onSuccess: (r) => {
+      qc.invalidateQueries({ queryKey: ['modules'] })
+      qc.invalidateQueries({ queryKey: ['modules-status'] })
+      toastBus.push({ tone: 'info', message: `已重载 ${r.reloaded} 个模块` })
+    },
+    onError: (err: any) =>
+      toastBus.push({ tone: 'destructive', message: '重载失败', detail: err?.message }),
+  })
 
   return (
     <header

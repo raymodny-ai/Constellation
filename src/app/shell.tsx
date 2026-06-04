@@ -1,6 +1,7 @@
 import { ReactNode } from 'react'
 import { useBreakpoint } from '@/lib/breakpoint'
 import { TopBar } from '@/components/app/top-bar'
+import { HealthBanner } from '@/components/app/health-banner'
 import { SideBar } from '@/components/app/side-bar'
 import { MobileTabBar } from '@/components/app/mobile-tab-bar'
 import { cn } from '@/lib/utils'
@@ -16,6 +17,7 @@ export function Shell({ children }: { children: ReactNode }) {
       )}
     >
       <TopBar />
+      <HealthBanner />
       <div className="flex-1 flex">
         {bp !== 'mobile' && (
           <aside className="hidden md:flex w-56 lg:w-64 shrink-0 border-r border-border bg-card/40 backdrop-blur-sm">

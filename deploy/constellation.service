@@ -1,0 +1,67 @@
+# Constellation — systemd unit (non-Docker install).
+#
+# Install:
+#   sudo cp deploy/constellation.service /etc/systemd/system/constellation.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now constellation
+#
+# Inspect:
+#   sudo systemctl status constellation
+#   sudo journalctl -u constellation -f
+#
+# The unit assumes the bare-metal install script has been run
+# (install.sh), which produces /opt/constellation with pnpm deps
+# pre-installed and a built dist/.
+
+[Unit]
+Description=Constellation LAN dashboard (Node 20)
+Documentation=https://github.com/raymodny-ai/Constellation
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=constellation
+Group=constellation
+WorkingDirectory=/opt/constellation
+Environment=NODE_ENV=production
+Environment=CONSTELLATION_PORT=8521
+Environment=CONSTELLATION_DATA_DIR=/var/lib/constellation
+Environment=SECRETS_FILE=/etc/constellation/.env.secrets
+Environment=MODULES_DIR=/opt/constellation/modules
+# CORS — the dashboard opens on http://<lan-ip>:8521; the dev
+# origin (5173) is included so vite dev still works for admins
+# who tunnel through SSH.
+Environment=CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
+# Retention defaults: 90 days of audit, 5 secret backups.
+Environment=CONSTELLATION_AUDIT_DAYS=90
+Environment=CONSTELLATION_SECRETS_BACKUPS=5
+ExecStart=/usr/bin/node dist-server/server/src/index.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+ReadWritePaths=/var/lib/constellation /etc/constellation
+CapabilityBoundingSet=
+
+# Logs → journald; structured file logs are written by the app
+# itself into $CONSTELLATION_DATA_DIR/logs.
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=constellation
+
+[Install]
+WantedBy=multi-user.target

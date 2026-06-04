@@ -33,6 +33,8 @@ function notFoundStub(id: string): ModuleManifest {
     defaultSize: { w: 2, h: 2 },
     config: {},
     permissions: [],
+    network_access: 'lan',
+    fs_sandbox: 'module_dir',
   }
 }
 

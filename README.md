@@ -2,8 +2,10 @@
 
 > 一个**本地网络聚合运维面板** —— 在任何 LAN 内的设备上打开 `http://NAS:8521`，即可统一观测 Qlib1、Horizon、CRO 风险、系统健康等模块，一键触发已注册的运维脚本，并在 UI 中查看/测试/轮换所有 `.env.secrets` 中的 Key。
 
+[![release](https://img.shields.io/badge/release-v1.0.0-success)]()
 [![node:20](https://img.shields.io/badge/node-%E2%89%A520-339933)]()
 [![lan-only](https://img.shields.io/badge/network-LAN--only-blue)]()
+[![audit-ready](https://img.shields.io/badge/audit-OpenAPI%203.0-informational)]()
 
 ## ✦ 这是什么 / 不是什么
 

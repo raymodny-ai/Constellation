@@ -5,6 +5,14 @@
  * Note: refine()s at the bottom catch the cross-field rules (only
  * `action-widget` may have an `action`; only `data-widget` may have
  * `endpoint`).
+ *
+ * Round-3 audit H4 — resource-limit declarations (no OS enforcement
+ * at the v1.0.0 level; these are advisory fields surfaced in the UI
+ * and in the audit log so operators can see what a manifest claims
+ * to need):
+ *   · `network_access` — "offline" | "lan" | "internet"
+ *   · `fs_sandbox`     — "none" | "module_dir" | "data_dir"
+ * See docs/MANIFEST.md for rationale.
  */
 import { z } from 'zod'
 
@@ -39,6 +47,11 @@ export const ManifestSchema = z
     permissions: z.array(z.string()).default([]),
     defaultSize: Size,
     config: z.record(z.any()).default({}),
+    // H4 — resource-limit declarations.  Defaults are deliberately
+    // permissive ("lan" + "module_dir") so existing manifests keep
+    // loading unchanged; new manifests are encouraged to opt down.
+    network_access: z.enum(['offline', 'lan', 'internet']).default('lan'),
+    fs_sandbox: z.enum(['none', 'module_dir', 'data_dir']).default('module_dir'),
     action: ActionConfig.optional(),
   })
   .superRefine((m, ctx) => {

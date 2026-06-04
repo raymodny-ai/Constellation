@@ -26,7 +26,10 @@ export function SecretsTable() {
   })
   const backups = useQuery({
     queryKey: ['secrets-backups'],
-    queryFn: () => secureFetch<{ backups: SecretBackup[] }>('/api/v1/secrets/backups'),
+    queryFn: () =>
+      secureFetch<{ backups: SecretBackup[]; count: number; cap: number }>(
+        '/api/v1/secrets/backups',
+      ),
   })
   const [rotateName, setRotateName] = useState<string | null>(null)
   const [rollbackName, setRollbackName] = useState<string | null>(null)
@@ -133,7 +136,7 @@ export function SecretsTable() {
                         size="icon-sm"
                         variant="ghost"
                         aria-label="History"
-                        onClick={() => qc.invalidateQueries({ queryKey: ['secrets-audit'] })}
+                        onClick={() => setHistoryName(s.name)}
                       >
                         <History className="h-3.5 w-3.5" />
                       </Button>
@@ -177,9 +180,16 @@ export function SecretsTable() {
         }}
       />
 
+      <HistoryDialog name={historyName} onClose={() => setHistoryName(null)} />
+
       <div className="rounded-md border border-border p-3">
         <div className="flex items-center justify-between mb-2">
-          <div className="text-sm font-medium">备份</div>
+          <div className="text-sm font-medium">
+            备份{' '}
+            <span className="text-xs text-muted-foreground font-mono">
+              {backups.data?.count ?? 0} / {backups.data?.cap ?? '–'}
+            </span>
+          </div>
           <Button size="sm" variant="ghost" onClick={() => setRollbackName('__pick__')}>
             <Undo2 className="h-3.5 w-3.5 mr-1" /> 回滚…
           </Button>

@@ -33,6 +33,9 @@ export interface ModuleManifest {
   permissions: string[]
   defaultSize: Size
   config?: Record<string, unknown>
+  // H4 — resource-limit declarations (mirror manifest-schema.ts)
+  network_access: 'offline' | 'lan' | 'internet'
+  fs_sandbox: 'none' | 'module_dir' | 'data_dir'
   action?: ActionConfig
 }
 
