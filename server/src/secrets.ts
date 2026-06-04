@@ -37,6 +37,7 @@ import { logger } from './logger.js'
 import { appendAudit, listAudit as listSecretAudit } from './audit.js'
 import { testKey } from './secret-testers.js'
 import { metrics } from './metrics.js'
+import { limiter } from './rate-limit.js'
 
 interface SecretsCtx {
   dataDir: string
@@ -255,8 +256,9 @@ export function registerSecretRoutes(app: Hono, ctx: SecretsCtx) {
     return c.json({ items, file: ctx.secretsFile, mtime: (await stat(ctx.secretsFile).catch(() => null))?.mtime ?? null })
   })
 
-  // Rotate
-  app.post('/secrets/:name/rotate', async (c) => {
+  // S3 — secret rotation is a sensitive mutation: 10/min/token.
+  // Mirrors the policy on `/actions/:id/run`.
+  app.post('/secrets/:name/rotate', limiter('sensitive'), async (c) => {
     const name = c.req.param('name')
     if (!/^[A-Z_][A-Z0-9_]*$/.test(name)) {
       return c.json({ error: 'invalid_key_name' }, 400)

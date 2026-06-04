@@ -22,6 +22,8 @@ import { registerAuditRoutes } from './audit.js'
 import { registerHealthRoute, startHealthProbe } from './health.js'
 import { renderMetrics } from './metrics.js'
 import { logger, withRequestContext, configureLogFile } from './logger.js'
+import { securityHeaders } from './security-headers.js'
+import { limiter } from './rate-limit.js'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -116,17 +118,35 @@ app.use('*', async (c, next) => {
   await withRequestContext({ request_id: requestId }, () => next())
 })
 
+// S1 — security response headers (CSP, X-Frame-Options, etc.).
+// Sits after request-id so the header-stamping runs on every response
+// (public + authed + SSE), and before the public route group so the
+// `/api/v1/health` 200s and the `/api/v1/_self/restart` 204s all carry
+// the headers too.
+app.use('*', securityHeaders())
+
 // Public routes — must NOT require auth.
-app.get('/api/v1/health', ...(await registerHealthRoute({ modulesDir: MODULES_DIR })))
-// Prometheus-compatible scrape endpoint.  Public on purpose: the user
-// pattern is to run the scraper on the same host (or a sidecar), so
-// gating it behind the Bearer would force operators to put a token
-// in the prometheus.yml.  Metrics carry only counters/gauges with
-// truncated labels — no secret values ever leak through this path.
-app.get('/api/v1/metrics', (c) =>
-  c.text(renderMetrics(), 200, { 'content-type': 'text/plain; version=0.0.4; charset=utf-8' }),
+// Each public route is wrapped with `limiter('public')` (60/min/IP).
+// The loopback-only `/_self/restart` is intentionally NOT limited:
+// it is an operational escape hatch and a 429 during an incident is
+// worse than the DoS-protective value of throttling it.
+app.get('/api/v1/health', limiter('public'), ...(await registerHealthRoute({ modulesDir: MODULES_DIR })))
+// Prometheus-compatible scrape endpoint.  Bearer-protected since
+// round-4 (S4): the previous design relied on LAN-only as the trust
+// boundary, but exposing internal counters to every device on the
+// network is unnecessary.  Operators who run a Prometheus sidecar
+// just add the Bearer to prometheus.yml (see docs/TROUBLESHOOTING.md).
+app.get(
+  '/api/v1/metrics',
+  limiter('public'),
+  authMiddleware(token),
+  (c) => c.text(renderMetrics(), 200, { 'content-type': 'text/plain; version=0.0.4; charset=utf-8' }),
 )
-app.post('/api/v1/auth/setup', ...(await import('./auth.js').then((m) => m.authSetupHandler(DATA_DIR))))
+app.post(
+  '/api/v1/auth/setup',
+  limiter('public'),
+  ...(await import('./auth.js').then((m) => m.authSetupHandler(DATA_DIR))),
+)
 
 // H5 — restart-self API.  Loopback-only on purpose: this is an
 // operational escape hatch for the CLI / system tray, not an
@@ -151,8 +171,13 @@ app.post('/api/v1/_self/restart', (c) => {
 })
 
 // Authenticated routes
+// S3 — the authed sub-app gets a 600/min/token bucket (per token
+// SHA-256 prefix).  The two sensitive routes (`/actions/:id/run`
+// and `/secrets/:name/rotate`) get an additional 10/min/token
+// layer applied inside their register*Routes functions.
 const api = new Hono()
 api.use('*', authMiddleware(token))
+api.use('*', limiter('authed'))
 registerModuleRoutes(api)
 registerActionRoutes(api)
 registerSecretRoutes(api, { dataDir: DATA_DIR, secretsFile: SECRETS_FILE })

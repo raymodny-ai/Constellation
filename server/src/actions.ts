@@ -25,6 +25,7 @@ import { getManifest } from './modules.js'
 import { logger } from './logger.js'
 import { appendAudit, auditFile } from './audit.js'
 import { metrics } from './metrics.js'
+import { limiter } from './rate-limit.js'
 
 const MAX_CONCURRENT = 3
 const REPLAY_BUFFER = 200 // SSE replay chunk count per run
@@ -332,7 +333,11 @@ export function startActionSupervisor() {
 }
 
 export function registerActionRoutes(app: Hono) {
-  app.post('/actions/:id/run', async (c) => {
+  // S3 — action start is a sensitive mutation: 10/min/token.  This
+  // sits *after* the global 600/min authed limiter on the parent
+  // sub-app, so the layering is 401-fail-fast → 600/min budget →
+  // 10/min sensitive budget.
+  app.post('/actions/:id/run', limiter('sensitive'), async (c) => {
     const id = c.req.param('id')
     const secretsFile = process.env.SECRETS_FILE ?? path.resolve(process.cwd(), '.env.secrets')
     try {
